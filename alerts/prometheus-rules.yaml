@@ -1,0 +1,96 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: slo-burn-rate-alerts
+  namespace: monitoring
+  labels:
+    release: prometheus
+spec:
+  groups:
+    - name: slo.availability
+      interval: 30s
+      rules:
+        # --- SLI Recording Rules ---
+        - record: sli:http_request_success_rate:ratio_rate1h
+          expr: |
+            sum(rate(http_requests_total{status!~"5.."}[1h])) by (service)
+            / sum(rate(http_requests_total[1h])) by (service)
+
+        - record: sli:http_request_success_rate:ratio_rate5m
+          expr: |
+            sum(rate(http_requests_total{status!~"5.."}[5m])) by (service)
+            / sum(rate(http_requests_total[5m])) by (service)
+
+        - record: sli:http_request_duration_p99:seconds
+          expr: |
+            histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le, service))
+
+        # --- SLO Burn Rate Alerts (Multi-Window) ---
+        # Page: 2% of 30-day budget burned in 1 hour (14.4x burn rate)
+        - alert: SLOHighBurnRate_Critical
+          expr: |
+            (1 - sli:http_request_success_rate:ratio_rate1h) > (14.4 * 0.001)
+            and
+            (1 - sli:http_request_success_rate:ratio_rate5m) > (14.4 * 0.001)
+          for: 2m
+          labels:
+            severity: critical
+            slo: availability
+          annotations:
+            summary: "High error burn rate on {{ $labels.service }}"
+            description: "SLO burn rate is {{ $value | humanizePercentage }} — error budget will exhaust in < 2 hours"
+            runbook_url: "https://wiki.internal/runbooks/slo-burn-rate"
+
+        # Ticket: 5% of 30-day budget burned in 6 hours (2x burn rate)
+        - alert: SLOHighBurnRate_Warning
+          expr: |
+            (1 - sli:http_request_success_rate:ratio_rate1h) > (2 * 0.001)
+            and
+            (1 - sli:http_request_success_rate:ratio_rate5m) > (2 * 0.001)
+          for: 15m
+          labels:
+            severity: warning
+            slo: availability
+          annotations:
+            summary: "Elevated error burn rate on {{ $labels.service }}"
+            description: "Error budget consumption trending above normal"
+
+    - name: slo.latency
+      interval: 30s
+      rules:
+        - alert: SLOLatencyBreach
+          expr: |
+            sli:http_request_duration_p99:seconds > 0.5
+          for: 5m
+          labels:
+            severity: warning
+            slo: latency
+          annotations:
+            summary: "P99 latency SLO breach on {{ $labels.service }}"
+            description: "P99 latency is {{ $value }}s (SLO: 500ms)"
+
+    - name: kubernetes.cluster
+      rules:
+        - alert: NodeNotReady
+          expr: kube_node_status_condition{condition="Ready",status="true"} == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Node {{ $labels.node }} is NotReady"
+
+        - alert: PodCrashLooping
+          expr: rate(kube_pod_container_status_restarts_total[15m]) * 60 * 15 > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} is crash looping"
+
+        - alert: PersistentVolumeFilling
+          expr: kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes > 0.85
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "PV {{ $labels.persistentvolumeclaim }} is 85% full"

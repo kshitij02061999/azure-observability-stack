@@ -1,0 +1,17 @@
+*.tfstate
+*.tfstate.backup
+*.tfvars
+.terraform/
+.terraform.lock.hcl
+crash.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.pem
+*.key
+.env
+__pycache__/
+*.pyc
+node_modules/
